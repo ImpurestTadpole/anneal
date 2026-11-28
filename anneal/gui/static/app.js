@@ -34,6 +34,7 @@ const FORMATS = ["stl", "3mf", "step", "obj", "ply", "glb"];
 const S = {
   page: "home", project: null, spec: null, gui: null, open: 0, arm: null,
   pickMode: "auto", patchR: null, job: null, check: null, runs: [], run: null,
+  sel: null, hidden: new Set(), treeClosed: new Set(),
   view: { mode: "shape", deform: 0, case: null, ghost: false }, fields: {}, materials: {}, processes: {}, version: "",
 };
 let viewer = null;
@@ -512,6 +513,7 @@ async function openProject(id, info) {
   }
   S.open = S.spec.anchors.length ? (S.runs.length ? 5 : 4) : 1;
   UNDO.stack = []; UNDO.i = -1;
+  S.sel = null; S.hidden = new Set();
   go("work");
   if (!viewer) viewer = new Viewer($("#viewport"));
   viewer.setResult(null);
@@ -678,11 +680,9 @@ const BODY = {
   anchors() {
     const sp = S.spec;
     const armed = r => S.arm && S.arm.role === r && S.arm.index == null ? "armed" : "";
-    const rows = sp.anchors.map((a, i) => anchorRow(a, i)).join("");
-    const kr = k => S.gui[k].map((m, i) => extraRow(k, m, i)).join("");
     return `
       <p class="help">Click a button, then click a hole, a face or a spot on the part. A hole becomes a ring around its wall;
-        a flat face becomes a thin slab on it.</p>
+        a flat face becomes a thin slab on it. Click an item in the tree, or its region in the view, to edit it.</p>
       <div class="btns">
         ${["fixed", "load", "keepOut", "keep"].map(r => `<button class="btn ${ROLE[r].cls} ${armed(r)}" data-arm="${r}">${ROLE[r].verb}</button>`).join("")}
       </div>
@@ -690,6 +690,7 @@ const BODY = {
         <option value="auto" ${S.pickMode === "auto" ? "selected" : ""}>The whole hole or face</option>
         <option value="patch" ${S.pickMode === "patch" ? "selected" : ""}>A round patch at the click</option></select></div>
       ${S.pickMode === "patch" ? `<div class="row"><span>Patch radius, mm</span><input type="number" id="patchR" value="${S.patchR ?? ""}" placeholder="auto" min="0.1" step="0.5"></div>` : ""}
+      ${featureTree()}
       <fieldset><legend>Load cases</legend>
         <p class="help">Each case is one way the part is loaded. The weight says how much it counts.</p>
         <div class="cases">${cases().map(c => `<span class="case">
@@ -700,8 +701,6 @@ const BODY = {
         ${gravityFields()}
         ${cases().length > 1 ? `<div class="row"><span>Viewer shows</span><select id="caseShow">${cases().map(c => `<option ${S.view.case === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>` : ""}
       </fieldset>
-      ${rows || `<p class="quiet">No supports or loads yet.</p>`}
-      ${kr("keepOut")}${kr("keep")}
       ${sp.anchors.length || S.gui.keepOut.length || S.gui.keep.length ? `<fieldset><legend>Mirror all</legend>
         <p class="help">Add a mirror copy of every support, load and region. Use this for a symmetric part:
           pick one side, then mirror it. Loads mirror too (a +X force becomes −X across the X plane).</p>
@@ -932,6 +931,98 @@ function advancedBlock(adv, base, files) {
   return `<details class="log" open><summary>How the part works</summary>
     <ul class="insights">${adv.insights.map(t => `<li>${esc(t)}</li>`).join("")}</ul>${imgs}</details>`;
 }
+// ------------------------------------------------------------------ feature tree (step 2)
+// Groups: supports, loads, keep empty, keep as is. One line per item; the selected item opens its editor
+// and is highlighted in the view (the others are dimmed). The eye hides an item in the view only.
+const TREE = [
+  { key: "fixed", list: "anchors", title: "Supports", empty: "No support yet. The part must be held somewhere." },
+  { key: "load", list: "anchors", title: "Loads", empty: "No load yet. Add the force the part carries." },
+  { key: "keepOut", list: "keepOut", title: "Keep empty", empty: "None. A keep-out keeps a space free (bolt head, mating part)." },
+  { key: "keep", list: "keep", title: "Keep as is", empty: "None. A keep region keeps a wall or face solid." },
+];
+function itemCount() { return S.spec.anchors.length + S.gui.keepOut.length + S.gui.keep.length; }
+function validSel() {
+  if (!S.sel) return null;
+  const [k, i] = S.sel.split(".");
+  const n = k === "anchors" ? S.spec.anchors.length : (S.gui[k] || []).length;
+  if (!(+i >= 0 && +i < n)) S.sel = null;
+  return S.sel;
+}
+const DIRNAME = Object.fromEntries(DIRS);
+function itemSummary(kind, i) {
+  if (kind === "anchors") {
+    const a = S.spec.anchors[i], m = S.gui.anchors[i] || {};
+    const what = m.label || (m.custom ? "Typed region" : "Region");
+    if (a.role === "fixed") return { text: `${what} · held ${(a.dofs ?? "xyz").toUpperCase()}` };
+    const c = S.view.case && cases().includes(S.view.case) ? S.view.case : cases()[0];
+    const f = (m.forces || {})[c] || {};
+    const face = outlineArea(m) > 0 && f.unit === "MPa";
+    const v = vecFor(m, c), mag = Math.hypot(...v), tq = torqueVec(m, c).some(x => x);
+    const anyForce = cases().some(cc => Math.hypot(...vecFor(m, cc)) > 0 || torqueVec(m, cc).some(x => x) || ((m.forces || {})[cc]?.unit === "MPa" && +(m.forces[cc].mag) > 0));
+    const load = face ? `${fmt(+f.mag || 0)} MPa` : mag ? `${fmt(mag)} N ${f.dir === "custom" ? "custom" : (DIRNAME[f.dir] || "").replace(/ \(.*\)/, "")}` : "0 N";
+    return { text: `${load}${tq ? " + torque" : ""}${cases().length > 1 ? ` (${esc(c)})` : ""}`, warn: anyForce ? "" : "No force in any load case" };
+  }
+  const m = S.gui[kind][i] || {}, p = m.p || {};
+  const hole = m.base?.region?.type === "pipe";
+  let extra = "";
+  if (!m.custom && kind === "keepOut") extra = hole ? ` · +${fmt(p.clear ?? 0.5)} mm` : ` · ${fmt(p.depth ?? 5)} mm deep`;
+  if (!m.custom && kind === "keep") extra = ` · ${fmt(p.wall ?? 2)} mm wall`;
+  return { text: `${m.label || "Region"}${extra}` };
+}
+function treeRow(kind, i) {
+  const ref = `${kind}.${i}`, sel = S.sel === ref, hid = S.hidden.has(ref);
+  const name = kind === "anchors" ? S.spec.anchors[i].name : `${ROLE[kind].noun} ${i + 1}`;
+  const sm = itemSummary(kind, i);
+  const role = kind === "anchors" ? S.spec.anchors[i].role : kind;
+  return `<li class="titem ${ROLE[role].cls} ${sel ? "sel" : ""} ${hid ? "hid" : ""}" data-ref="${ref}">
+    <button class="tsel" data-select="${ref}" aria-expanded="${sel}" title="${sel ? "Close" : "Edit"} (double-click: show in the view)">
+      <span class="sw"></span><span class="tn">${esc(name)}</span>
+      <span class="ts">${sm.warn ? `<b class="warn" title="${esc(sm.warn)}">!</b> ` : ""}${sm.text}</span></button>
+    <button class="icon" data-eye="${ref}" title="${hid ? "Show" : "Hide"} in the view" aria-pressed="${hid}">${hid ? "Show" : "Hide"}</button>
+    <button class="icon" data-tdel="${ref}" title="Remove (Delete key)">✕</button>
+  </li>${sel ? `<li class="tedit">${kind === "anchors" ? anchorRow(S.spec.anchors[i], i) : extraRow(kind, S.gui[kind][i], i)}</li>` : ""}`;
+}
+function featureTree() {
+  validSel();
+  const groups = TREE.map(g => {
+    const idx = g.list === "anchors" ? S.spec.anchors.map((a, i) => a.role === g.key ? i : -1).filter(i => i >= 0)
+      : S.gui[g.list].map((_, i) => i);
+    const kind = g.list;
+    const open = !S.treeClosed.has(g.key);
+    return `<li class="tgroup ${ROLE[g.key].cls}">
+      <div class="thead"><button class="tfold" data-fold="${g.key}" aria-expanded="${open}">${open ? "▾" : "▸"} ${g.title}
+        <span class="quiet">(${idx.length})</span></button>
+        <button class="icon" data-arm="${g.key}" title="${ROLE[g.key].verb}: click on the part">+ Add</button></div>
+      ${open ? `<ul>${idx.length ? idx.map(i => treeRow(kind, i)).join("") : `<li class="tnone quiet">${g.empty}</li>`}</ul>` : ""}
+    </li>`;
+  }).join("");
+  return `<ul class="tree" aria-label="Supports, loads and regions">${groups}</ul>`;
+}
+function selectItem(ref, focus = false) {
+  S.sel = ref && S.sel === ref && !focus ? null : ref;
+  render();
+  if (focus && ref) {
+    const [k, i] = ref.split(".");
+    const m = (S.gui[k] || [])[+i] || {};
+    const reg = k === "anchors" ? S.spec.anchors[+i].region : S.spec[k][+i];
+    const c = m.centre || regionCentre(reg);
+    if (c) viewer.orbitAround(c);
+  }
+  if (S.sel) setTimeout(() => document.querySelector(`.titem[data-ref="${S.sel}"]`)?.scrollIntoView({ block: "nearest" }), 0);
+}
+function deleteItem(ref) {
+  const [k, i] = ref.split(".");
+  if (k === "anchors") { S.spec.anchors.splice(+i, 1); S.gui.anchors.splice(+i, 1); }
+  else S.gui[k].splice(+i, 1);
+  // keep the hidden marks on the items that stay
+  const nh = new Set();
+  for (const h of S.hidden) { const [hk, hi] = h.split("."); if (hk !== k) nh.add(h); else if (+hi < +i) nh.add(h); else if (+hi > +i) nh.add(`${hk}.${+hi - 1}`); }
+  S.hidden = nh;
+  if (S.sel === ref) S.sel = null;
+  else if (S.sel) { const [sk, si] = S.sel.split("."); if (sk === k && +si > +i) S.sel = `${sk}.${+si - 1}`; }
+  save(); render();
+}
+
 function anchorRow(a, i) {
   const m = S.gui.anchors[i] || {}, R = ROLE[a.role];
   const dofs = a.dofs ?? "xyz";
@@ -1025,8 +1116,23 @@ function uniqueName(base, skip = -1) {
   let n = base, k = 2; while (names.has(n)) n = `${base}-${k++}`; return n;
 }
 
+function selectFromView(ev) {
+  if (!viewer || S.page !== "work" || (S.open === 5 && S.run)) return;
+  let ref = viewer.pickRegion(ev);
+  if (!ref) {      // a picked face of an item
+    const hit = viewer.pickAt(ev);
+    if (hit) for (const k of ["anchors", "keepOut", "keep"]) {
+      const i = (S.gui[k] || []).findIndex((m, j) => !S.hidden.has(`${k}.${j}`) && (m.faces || []).includes(hit.face));
+      if (i >= 0) { ref = `${k}.${i}`; break; }
+    }
+  }
+  if (!ref && !S.sel) return;
+  if (ref && S.open !== 1) S.open = 1;
+  S.sel = ref; render();
+  if (ref) setTimeout(() => document.querySelector(`.titem[data-ref="${ref}"]`)?.scrollIntoView({ block: "nearest" }), 0);
+}
 async function onPick(ev) {
-  if (!S.arm) return;
+  if (!S.arm) return selectFromView(ev);
   const hit = viewer.pickAt(ev);
   if (!hit) { status("Missed the part. Click on its surface."); return; }
   let res;
@@ -1044,6 +1150,7 @@ async function onPick(ev) {
       a.region = res.region;
       if (res.kind === "hole") a.hole = true; else delete a.hole;
       S.gui.anchors[index] = { ...S.gui.anchors[index], ...meta, custom: false };
+      S.sel = `anchors.${index}`;
     } else {
       const n = S.spec.anchors.filter(a => a.role === role).length + 1;
       const name = uniqueName(role === "fixed" ? (res.kind === "hole" ? `bolt-${n}` : `support-${n}`) : `load-${n}`);
@@ -1054,10 +1161,12 @@ async function onPick(ev) {
         for (const c of cases()) meta.forces[c] = { mag: 100, dir: res.kind === "face" ? "into" : "-z" };
       }
       S.gui.anchors.push(meta);
+      S.sel = `anchors.${S.spec.anchors.length - 1}`;
     }
   } else {
     meta.p = {};
     S.gui[role].push(meta);
+    S.sel = `${role}.${S.gui[role].length - 1}`;
   }
   toast(`${ROLE[role].noun}: ${res.label}`);
   if (index != null || !ev.shiftKey) disarm();
@@ -1090,8 +1199,15 @@ function wire() {
     if (d.step !== undefined) { S.open = S.open === +d.step ? -1 : +d.step; if (S.open === 5 && !S.run && S.runs.length) await selectRun(S.runs[0].id); render(); return; }
     if (d.arm) return S.arm && S.arm.role === d.arm ? disarm() : arm(d.arm);
     if (d.repick !== undefined) return arm(S.spec.anchors[+d.repick].role, +d.repick);
-    if (d.del !== undefined) { S.spec.anchors.splice(+d.del, 1); S.gui.anchors.splice(+d.del, 1); save(); return render(); }
-    if (d.delExtra) { const [k, i] = d.delExtra.split("."); S.gui[k].splice(+i, 1); save(); return render(); }
+    if (d.del !== undefined) return deleteItem(`anchors.${d.del}`);
+    if (d.delExtra) return deleteItem(d.delExtra);
+    if (d.tdel) return deleteItem(d.tdel);
+    if (d.select) {
+      if (ev.detail === 2) return selectItem(d.select, true);    // double-click: open and show it
+      return selectItem(d.select);
+    }
+    if (d.eye) { S.hidden.has(d.eye) ? S.hidden.delete(d.eye) : S.hidden.add(d.eye); return render(); }
+    if (d.fold) { S.treeClosed.has(d.fold) ? S.treeClosed.delete(d.fold) : S.treeClosed.add(d.fold); return render(); }
     if (d.caseAdd !== undefined) {
       let n = `case-${cases().length + 1}`, k = cases().length + 1; while (S.spec.loadCases[n]) n = `case-${++k}`;
       S.spec.loadCases[n] = { weight: 1 };
@@ -1267,8 +1383,10 @@ function wire() {
     if (el.type === "range" && el.dataset.bind) onInput(el, true);
   });
   document.addEventListener("keydown", ev => {
-    if (ev.key === "Escape" && S.arm) disarm();
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName);
+    if (ev.key === "Escape" && S.arm) disarm();
+    else if (ev.key === "Escape" && S.sel && !typing) { S.sel = null; render(); }
+    if ((ev.key === "Delete" || ev.key === "Backspace") && S.sel && !typing && S.page === "work") { ev.preventDefault(); deleteItem(S.sel); }
     if ((ev.ctrlKey || ev.metaKey) && !typing && S.page === "work") {
       const k = ev.key.toLowerCase();
       if (k === "z" && !ev.shiftKey) { ev.preventDefault(); undo(-1); }
@@ -1415,8 +1533,11 @@ async function refreshView() {
   // overlays
   viewer.clearOverlay();
   const caseNow = S.view.case && cases().includes(S.view.case) ? S.view.case : cases()[0];
+  const sel = validSel();
+  const ro = ref => ({ ref, sel: sel === ref, dim: !!sel && sel !== ref });
   S.spec.anchors.forEach((a, i) => {
-    if (which === "model") viewer.region(a.region, ROLE[a.role].css);
+    if (S.hidden.has(`anchors.${i}`)) return;
+    if (which === "model") viewer.region(a.region, ROLE[a.role].css, ro(`anchors.${i}`));
     if (a.role === "load") {
       const m = S.gui.anchors[i] || {};
       const v = vecFor(m, caseNow);
@@ -1426,7 +1547,7 @@ async function refreshView() {
       if (c && tq.some(x => x) && viewer.torque) viewer.torque(c, tq, `${fmt(Math.hypot(...tq))} N·m`);
     }
   });
-  if (which === "model") for (const k of ["keepOut", "keep"]) (S.spec[k] || []).forEach(r => viewer.region(r, ROLE[k].css));
+  if (which === "model") for (const k of ["keepOut", "keep"]) (S.spec[k] || []).forEach((r, i) => { if (!S.hidden.has(`${k}.${i}`)) viewer.region(r, ROLE[k].css, ro(`${k}.${i}`)); });
   // colour
   const mode = S.view.mode;
   let field = null, legend = null;
@@ -1456,10 +1577,12 @@ async function refreshView() {
     else if (S.check) field = await getField(`check:${caseNow}`, `/api/projects/${pid}/field/check?case=${encodeURIComponent(caseNow)}`);
   }
   if (mode === "shape" || !field) {
+    const show = (k, i) => !S.hidden.has(`${k}.${i}`);
+    const fcol = (k, i, css) => { const c = new THREE.Color(cssVar(css)); if (sel && sel !== `${k}.${i}`) c.lerp(new THREE.Color(cssVar("--part-model") || "#b9c1c7"), 0.6); return c; };
     const fc = which === "model" ? [
-      ...S.spec.anchors.map((a, i) => [S.gui.anchors[i]?.faces || [], new THREE.Color(cssVar(ROLE[a.role].css))]),
-      ...S.gui.keepOut.map(m => [m.faces || [], new THREE.Color(cssVar("--void"))]),
-      ...S.gui.keep.map(m => [m.faces || [], new THREE.Color(cssVar("--solid"))]),
+      ...S.spec.anchors.map((a, i) => [show("anchors", i) ? S.gui.anchors[i]?.faces || [] : [], fcol("anchors", i, ROLE[a.role].css)]),
+      ...S.gui.keepOut.map((m, i) => [show("keepOut", i) ? m.faces || [] : [], fcol("keepOut", i, "--void")]),
+      ...S.gui.keep.map((m, i) => [show("keep", i) ? m.faces || [] : [], fcol("keep", i, "--solid")]),
     ] : [];
     viewer.paintShape(which, fc);
     if (mode !== "shape" && !field) status(which === "model" ? "Run Check setup (step 5) to colour the original part." : "No field for this run.");

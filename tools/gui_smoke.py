@@ -58,6 +58,52 @@ def wait_project(pid, ok, timeout=8.0):
         time.sleep(0.2)
 
 
+def select_item(pg, ref):
+    """Open one item of the feature tree (step 2), so its editor shows."""
+    if pg.locator(f'.titem.sel[data-ref="{ref}"]').count() == 0:
+        pg.click(f'[data-select="{ref}"]')
+        pg.wait_for_timeout(300)
+
+
+def load_index(pid):
+    return next(i for i, a in enumerate(get_project(pid)["spec"]["anchors"]) if a["role"] == "load")
+
+
+def tree_checks(pg, pid):
+    """Feature tree: groups with counts, one line per item, select opens the editor, hide, Delete key, undo."""
+    open_in_page(pg, pid, step=1)
+    sp = get_project(pid)["spec"]
+    nf = sum(a["role"] == "fixed" for a in sp["anchors"])
+    nl = sum(a["role"] == "load" for a in sp["anchors"])
+    check("tree shows four groups", pg.locator(".tree .tgroup").count() == 4)
+    check("tree lists every support and load as one line", pg.locator(".tgroup.hold .titem").count() == nf
+          and pg.locator(".tgroup.push .titem").count() == nl, f"{nf} supports, {nl} loads")
+    check("no editor is open before a selection", pg.locator(".tedit").count() == 0)
+    li = load_index(pid)
+    txt = pg.locator(f'.titem[data-ref="anchors.{li}"] .ts').inner_text()
+    check("a load line shows its force and direction", "2,000 N" in txt or "2000 N" in txt, txt)
+    select_item(pg, f"anchors.{li}")
+    check("selecting a line opens only its editor", pg.locator(".tedit").count() == 1
+          and pg.locator(f'.tedit [data-torque-row="{li}"]').count() >= 1)
+    pg.click(f'[data-select="anchors.{li}"]'); pg.wait_for_timeout(300)
+    check("clicking the line again closes it", pg.locator(".tedit").count() == 0)
+    pg.click('[data-eye="anchors.0"]'); pg.wait_for_timeout(300)
+    check("the eye hides an item in the view", pg.locator('.titem.hid[data-ref="anchors.0"]').count() == 1)
+    pg.click('[data-eye="anchors.0"]'); pg.wait_for_timeout(300)
+    select_item(pg, "anchors.0")
+    pg.locator("body").press("Delete")
+    p1 = wait_project(pid, lambda p: len(p["spec"]["anchors"]) == len(sp["anchors"]) - 1)
+    check("the Delete key removes the selected item", len(p1["spec"]["anchors"]) == len(sp["anchors"]) - 1)
+    pg.wait_for_timeout(600)
+    pg.click("#undoBtn")
+    p2 = wait_project(pid, lambda p: len(p["spec"]["anchors"]) == len(sp["anchors"]))
+    check("undo brings the item back", p2["spec"]["anchors"] == sp["anchors"])
+    pg.click('[data-fold="keep"]'); pg.wait_for_timeout(200)
+    check("a group folds", pg.locator('[data-fold="keep"][aria-expanded="false"]').count() == 1)
+    pg.click('[data-fold="keep"]'); pg.wait_for_timeout(200)
+    pg.screenshot(path=os.path.join(wd, "gui_tree.png"), full_page=False)
+
+
 def goal_smoke(pg, pid):
     """0.4.2 goals: percent of the original part, saved in spec.goals; an empty field removes the key."""
     open_in_page(pg, pid, step=2)
@@ -87,6 +133,7 @@ def goal_smoke(pg, pid):
 def torque_checks(pg, pid, stl):
     """0.4.1 torque load (PLAN 4A, T9): torque rows, maxRotationDeg, save and reload, old projects."""
     open_in_page(pg, pid, step=1)
+    select_item(pg, f"anchors.{load_index(pid)}")
     rows = pg.locator("[data-torque-row]")
     check("load anchor shows a torque row per load case", rows.count() == 2, str(rows.count()))
     i = int(rows.first.get_attribute("data-torque-row"))
@@ -104,6 +151,7 @@ def torque_checks(pg, pid, stl):
     lim = wait_project(pid, lambda p: p["spec"]["limits"].get("maxRotationDeg") is not None)["spec"]["limits"]
     check("maxRotationDeg saved", lim.get("maxRotationDeg") == 1.5, json.dumps(lim))
     open_in_page(pg, pid, step=1)                     # reload the page and open the project again
+    select_item(pg, f"anchors.{i}")
     a = get_project(pid)["spec"]["anchors"][i]
     v = pg.locator(f'input[data-torque="{i}.down.2"]').input_value()
     check("torque holds after reload", a.get("torques") == {"down": [0, 0, 12.5]} and float(v or 0) == 12.5,
@@ -334,6 +382,7 @@ def place_checks(pg, pid):
     wait_project(pid, lambda p: not p["spec"].get("symmetry"))
     # per-item mirror copy and move, then mirror all
     open_in_page(pg, pid, step=1)
+    select_item(pg, "anchors.0")
     pg.locator("details.mover").first.locator("summary").click()
     pg.locator('[data-mirror="anchors.0"][data-axis="y"]').click()
     p5 = wait_project(pid, lambda p: len(p["spec"]["anchors"]) == n0 + 1)
@@ -341,7 +390,8 @@ def place_checks(pg, pid):
     check("mirror copy adds a mirrored support", len(p5["spec"]["anchors"]) == n0 + 1 and a1["name"].endswith("-mirror")
           and a1["role"] == a0["role"], a1["name"])
     pg.wait_for_timeout(500)
-    pg.locator("details.mover").nth(n0).locator("summary").click()
+    select_item(pg, f"anchors.{n0}")
+    pg.locator("details.mover").first.locator("summary").click()
     pg.fill(f'[data-mv="anchors.{n0}.2"]', "4")
     pg.click(f'[data-move="anchors.{n0}"]')
     p6 = wait_project(pid, lambda p: p["spec"]["anchors"][-1] != a1)
@@ -460,6 +510,7 @@ try:
               and spec.get("impact") == {"impact": {"anchor": "load-bore", "massKg": 0.5, "dropHeightMM": 1000,
                                                     "direction": [0, 0, -1]}},
               json.dumps({k: spec.get(k) for k in ("physics", "impact", "limits")}))
+        tree_checks(pg, pid)
         place_checks(pg, pid)
         oid, ospec, ogui = torque_checks(pg, pid, stl)
         thermal_checks(pg, pid, oid, ospec, ogui)

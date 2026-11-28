@@ -77,7 +77,14 @@ small local server at `http://127.0.0.1:8765` and works offline.
    project in your user folder, in `Anneal Projects\<name>` (for example
    `C:\Users\<you>\Anneal Projects\bracket`). The project folder also holds the spec file, so the
    command line can run the same setup.
-2. **Supports and loads.** Click *Add support*, then click a bolt hole or a face on the part.
+2. **Supports and loads.** The feature tree lists every item in four groups: *Supports*, *Loads*,
+   *Keep empty* and *Keep as is*. Each item is one line with its name and a short summary (for a
+   load: the force and direction in the shown load case; "!" means no force in any case). Click a
+   line to open its editor; the item is highlighted in the view and the others are dimmed. Click a
+   region in the view to select its line. Double-click a line to turn the view around the item.
+   *Hide* hides an item in the view only. *✕* or the Delete key removes the selected item; Esc closes
+   it; Ctrl+Z brings it back. *+ Add* on a group starts a pick for that group.
+   Click *Add support*, then click a bolt hole or a face on the part.
    A hole becomes a ring around its wall (Anneal measures its diameter); a flat face becomes a thin
    slab on it; *A round patch at the click* selects a spot. Hold Shift to pick several. Then
    *Add load*, click where the force acts, and type the force in newtons and its direction.

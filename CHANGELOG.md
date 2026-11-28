@@ -10,6 +10,10 @@
 - Design symmetry: `symmetry: {"planes": ["x", {"axis": "y", "at": 30}]}`. The grid is built
   symmetric, design changes are averaged with their mirror image, frozen material is mirrored.
   App: step 1, *Symmetry*.
+- Feature tree in step 2: supports, loads, keep empty and keep as is in folding groups, one line per
+  item with a summary and a warning for a load with no force. Select a line or click a region in the
+  view to open its editor; the selection is highlighted in the view and the rest is dimmed. Hide per
+  item, Delete key, Esc, double-click to show the item. A new pick is selected at once.
 - Undo and redo in the app (buttons, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z), placement included.
 - New module `anneal/transform.py` (one implementation for the GUI, the CLI and the tests);
   `tests/test_transform.py`; GUI smoke test block `place_checks`. `tools/gui_smoke.py` takes

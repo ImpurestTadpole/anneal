@@ -489,3 +489,28 @@ figure.graph img { width: 100%; height: auto; background: #fff; border: 1px soli
 }
 @media (max-width: 700px) { .editor .grid2 { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
+
+/* ---- feature tree (step 2): supports, loads, keep empty, keep as is ---- */
+.tree, .tree ul { list-style: none; margin: 0; padding: 0; }
+.tree { margin: 10px 0 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.tgroup + .tgroup { border-top: 1px solid var(--line); }
+.thead { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 4px 2px 0; }
+.tfold { flex: 1; text-align: left; border: 0; background: none; cursor: pointer; color: var(--ink);
+  font: 600 11px/2.2 var(--mono); text-transform: uppercase; letter-spacing: .08em; padding: 0 8px; }
+.tfold:hover { color: var(--accent, var(--ink)); }
+.tgroup ul { padding: 0 4px 4px; }
+.titem { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 2px; border-radius: var(--r); }
+.titem:hover { background: var(--raised); }
+.titem.sel { background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.titem.hid .tn, .titem.hid .ts { opacity: .45; }
+.tsel { display: grid; grid-template-columns: 10px minmax(60px, auto) 1fr; gap: 8px; align-items: center; min-width: 0;
+  border: 0; background: none; cursor: pointer; text-align: left; padding: 5px 6px; color: var(--ink); }
+.tsel .sw { width: 10px; height: 10px; border-radius: 2px; background: var(--line-strong); }
+.titem.hold .sw { background: var(--hold); } .titem.push .sw { background: var(--push); }
+.titem.void .sw { background: var(--void); } .titem.solid .sw { background: var(--solid); }
+.tsel .tn { font: 600 12px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tsel .ts { color: var(--quiet); font: 11px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tsel .warn { display: inline-block; width: 14px; text-align: center; border-radius: 7px; background: var(--warn); color: #000; font-size: 10px; }
+.tnone { padding: 4px 8px 6px 24px; font-size: 12px; }
+.tedit { padding: 0 0 6px 10px; }
+.tedit .anchor { margin: 2px 0 4px; }

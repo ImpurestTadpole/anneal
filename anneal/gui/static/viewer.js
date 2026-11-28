@@ -390,9 +390,12 @@ export class Viewer {
     this.controls.update();
   }
 
-  region(reg, colorVar) {
+  // opts: ref (tree item, for picking), sel (selected: strong and drawn through the part), dim (another item is selected)
+  region(reg, colorVar, opts = {}) {
     const color = cssColor(colorVar);
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide });
+    const op = opts.sel ? 0.42 : opts.dim ? 0.06 : 0.16;
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: op, depthWrite: false, side: THREE.DoubleSide,
+      depthTest: !opts.sel });
     let g = null, obj = new THREE.Group();
     const V = a => new THREE.Vector3(...a);
     if (reg.type === "sphere") { g = new THREE.SphereGeometry(reg.r, 28, 18); obj.position.copy(V(reg.center)); }
@@ -440,11 +443,26 @@ export class Viewer {
       obj.position.copy(lo.clone().add(hi).multiplyScalar(0.5));
     }
     if (!g) return;
-    obj.add(new THREE.Mesh(g, mat));
+    const mesh = new THREE.Mesh(g, mat);
+    if (opts.sel) mesh.renderOrder = 5;
+    obj.add(mesh);
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(g, 30),
-      new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.7 }));
+      new THREE.LineBasicMaterial({ color, transparent: true, opacity: opts.sel ? 1 : opts.dim ? 0.25 : 0.7, depthTest: !opts.sel }));
+    if (opts.sel) edges.renderOrder = 6;
     obj.add(edges);
+    obj.userData.ref = opts.ref || null;
     this.overlay.add(obj);
+  }
+
+  // The tree item (opts.ref of region()) under the pointer, or null. Regions inside the part count too.
+  pickRegion(ev) {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+    const ray = new THREE.Raycaster(); ray.setFromCamera(ndc, this.camera);
+    const meshes = [];
+    this.overlay.traverse(o => { if (o.isMesh && o.parent && o.parent.userData.ref) meshes.push(o); });
+    const hit = ray.intersectObjects(meshes, false)[0];
+    return hit ? hit.object.parent.userData.ref : null;
   }
 
   arrow(centre, force, label) {
