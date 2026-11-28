@@ -220,6 +220,48 @@ class App:
             _write_json(os.path.join(d, "gui.json"), body["gui"])
         return {"saved": True}
 
+    def _display(self, pid, T):
+        """Write display.stl again: the original model with the full model transform."""
+        from ..geometry import load_mesh
+        from ..transform import apply_mesh
+        d = self.pdir(pid)
+        with open(os.path.join(d, "project.json"), encoding="utf-8") as fh:
+            info = json.load(fh)
+        mesh = load_mesh(os.path.join(d, info["model"]), log=lambda *a: None)
+        apply_mesh(mesh, T)
+        tmp = os.path.join(d, "display.tmp.stl")
+        mesh.export(tmp)
+        os.replace(tmp, os.path.join(d, "display.stl"))
+
+    def place(self, pid, body):
+        """Move, turn or mirror the model. The supports, loads and regions move with it, so picks stay on
+        the same features. body: {spec, gui, ops: [...] } or {spec, gui, reset: true}."""
+        from .. import transform as TR
+        sp, g = body.get("spec") or {}, body.get("gui") or {}
+        if body.get("restore"):     # undo / redo: the spec already holds the wanted placement
+            self._display(pid, TR.matrix(sp.get("modelTransform")))
+            shutil.rmtree(os.path.join(self.pdir(pid), "check"), ignore_errors=True)
+            self.save(pid, {"spec": sp, "gui": g})
+            return self.project(pid)
+        if body.get("reset"):
+            M = np.linalg.inv(TR.matrix(sp.get("modelTransform")))
+        else:
+            M = TR.matrix(body.get("ops") or [])
+        sp = TR.spec(sp, M)
+        g = TR.gui(g, M)
+        self._display(pid, TR.matrix(sp.get("modelTransform")))
+        shutil.rmtree(os.path.join(self.pdir(pid), "check"), ignore_errors=True)   # the check was on the old place
+        self.save(pid, {"spec": sp, "gui": g})
+        return self.project(pid)
+
+    def transform_items(self, body):
+        """Move or mirror picked supports, loads, keep-outs and keeps (no change to the model)."""
+        from .. import transform as TR
+        M = TR.matrix(body.get("ops") or [])
+        sp, g = TR.items(body.get("spec") or {}, body.get("gui") or {}, body.get("items") or [], M,
+                         copy_items=bool(body.get("copy")))
+        return {"spec": sp, "gui": g}
+
     def pick(self, pid, body):
         from ..pick import pick
         m = self.mesh(pid)
@@ -405,6 +447,8 @@ def make_handler(app):
                         return self._file(os.path.join(app.pdir(pid), "display.stl"))
                     if method == "POST" and rest == ["save"]:
                         return self._send(200, app.save(pid, self._json()))
+                    if method == "POST" and rest == ["place"]:
+                        return self._send(200, app.place(pid, self._json()))
                     if method == "POST" and rest == ["pick"]:
                         return self._send(200, app.pick(pid, self._json()))
                     if method == "POST" and rest in (["check"], ["run"]):
@@ -427,6 +471,8 @@ def make_handler(app):
                         p = os.path.join(app.run_dir(pid, rid), fname)
                         dl = fname if q.get("download") else None
                         return self._file(p, dl)
+                if method == "POST" and a == ["transform"]:
+                    return self._send(200, app.transform_items(self._json()))
                 if method == "GET" and a == ["history"]:
                     return self._send(200, app.history(q))
                 if method == "POST" and a == ["history", "annotate"]:

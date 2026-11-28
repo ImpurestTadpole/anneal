@@ -49,6 +49,7 @@ user guide.
 | `anneal/fea.py` | FEA study (reactions, equilibrium, stresses, FOS), ZZ stress error, mass properties |
 | `anneal/advanced.py` | `output.advanced`: graphs and statements |
 | `anneal/provenance.py` | Solver source hash; `python -m anneal validate` stores the gate result |
+| `anneal/transform.py` | Move / rotate / mirror of the model (`modelTransform`), regions, loads, GUI items |
 | `anneal/finish.py` | Exact geometry with manifold3d (keep features, cut keep-outs) |
 | `anneal/machining.py`, `dfm.py` | 3/5-axis machining filter and checks; printability checks |
 | `anneal/sidecar.py` | Optional CalculiX + gmsh large-deformation check |
@@ -111,6 +112,14 @@ GUI and docs
 
 0.4.3 (project files and basic app functions; plan in docs/PLAN.md section 4C; can run in parallel with 0.4.2)
 - [ ] File menu, .anneal project packages (export/import with hashes and zip-safety), duplicate/rename/delete-to-trash, templates, run export, printable report, undo/redo, settings page, schema migration, CLI project commands.
+
+nTop-style work (owner request, 28 Nov 2026)
+- [x] Place the model (turn, mirror, move, plate), move/mirror/copy items, mirror all, design symmetry, undo/redo.
+- [ ] Drag gizmo in the viewer (three.js TransformControls) for regions and the model.
+- [ ] Mirror-and-join a half model (manifold3d union) as a design space.
+- [ ] Thermal study: steady heat conduction field (BCs, heat flux, convection), thermo-elastic coupling, thermal compliance objective.
+- [ ] Optional GPU back end (CuPy) for assembly and PCG; CPU stays the reference and default.
+- [ ] Multibody dynamics: rigid bodies, joints, time integration; peak joint loads become load cases.
 
 Later
 - [ ] Bolt preload load case (DeepSeek plan 6.3).

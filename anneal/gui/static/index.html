@@ -40,7 +40,9 @@ try { const t = localStorage.getItem("anneal.theme"); if (t === "light" || t ===
 
 <main id="workbench" hidden>
   <div class="notebook">
-    <div class="paneHead"><span><b>Notebook</b> &middot; setup to result</span><span class="mlabel" title="Keys 1 to 6 open a block">1&ndash;6</span></div>
+    <div class="paneHead"><span><b>Notebook</b></span><span>
+      <button class="icon" id="undoBtn" title="Undo (Ctrl+Z)" disabled>Undo</button><button class="icon" id="redoBtn" title="Redo (Ctrl+Y)" disabled>Redo</button>
+      <span class="mlabel" title="Keys 1 to 6 open a block">1&ndash;6</span></span></div>
     <aside id="panel" aria-label="Setup"></aside>
   </div>
   <section id="stage" aria-label="3D view">

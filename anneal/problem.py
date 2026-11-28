@@ -246,10 +246,57 @@ class Problem:
             mpath = model if os.path.isabs(model) else os.path.join(self.base, model)
             self.model_path = mpath
             self.mesh = load_mesh(mpath, log)
+            if spec.get("modelTransform") is not None:     # placed in the app: moved, turned or mirrored
+                from .transform import matrix, apply_mesh, TransformError
+                try:
+                    self.model_T = matrix(spec["modelTransform"])
+                except TransformError as e:
+                    raise SpecError(f"modelTransform: {e}") from None
+                apply_mesh(self.mesh, self.model_T)
+        self.symmetry = self._parse_symmetry(spec.get("symmetry"))
         self.derived = {}
 
     THERMAL_FORM = ('"thermal": {"referenceTempC": 20, "cases": {"caseName": tempC}} (temperatures in °C; '
                     'a case name that has loads runs at that temperature, a new name is a thermal-only case)')
+
+    SYMMETRY_FORM = ('"symmetry": {"planes": ["x", {"axis": "y", "at": 12.5}]} (mirror planes normal to x, y '
+                     'or z; "at" is the plane position in mm, default the centre of the design space)')
+
+    def _parse_symmetry(self, sy):
+        """Mirror symmetry of the optimized design: a list of planes {axis, at (mm or None)}."""
+        if sy is None or sy is False or sy == []:
+            return []
+        if isinstance(sy, str):
+            sy = {"planes": list(sy)}
+        if isinstance(sy, list):
+            sy = {"planes": sy}
+        if not isinstance(sy, dict) or not isinstance(sy.get("planes"), list):
+            raise SpecError(f"symmetry: use {self.SYMMETRY_FORM}.")
+        out, seen = [], set()
+        for p in sy["planes"]:
+            if isinstance(p, str):
+                p = {"axis": p}
+            ax = str(p.get("axis", "")).lower().lstrip("+-") if isinstance(p, dict) else ""
+            if ax not in ("x", "y", "z"):
+                raise SpecError(f"symmetry: each plane needs axis x, y or z. Use {self.SYMMETRY_FORM}.")
+            if ax in seen:
+                raise SpecError(f"symmetry: the {ax} plane is given twice.")
+            seen.add(ax)
+            at = p.get("at")
+            out.append({"axis": "xyz".index(ax), "at": None if at is None else float(at)})
+        return out
+
+    def symmetry_maps(self):
+        """For each plane: the mirror element of every grid element (the grid is built symmetric about it)."""
+        g = self.grid
+        e = np.arange(g.nelem)
+        i, j, k = g.elem_ijk(e)
+        maps = []
+        for p in self.symmetry:
+            ijk = [i, j, k]
+            ijk[p["axis"]] = g.shape[p["axis"]] - 1 - ijk[p["axis"]]
+            maps.append(ijk[0] + g.nx * (ijk[1] + g.ny * ijk[2]))
+        return maps
 
     def _parse_thermal(self, th):
         """thermal.referenceTempC (stress-free temperature, default 20 °C) and thermal.cases {case: °C}."""
@@ -362,6 +409,17 @@ class Problem:
         pad = 2 * h
         lo, hi = lo - pad, hi + pad
         shape = np.ceil((hi - lo) / h).astype(int)
+        for p in self.symmetry:   # make the grid mirror-symmetric about each plane: element i <-> n-1-i
+            a = p["axis"]
+            if p["at"] is None:
+                p["at"] = float((self.space_box[0][a] + self.space_box[1][a]) / 2)
+            c = p["at"]
+            half = max(c - lo[a], hi[a] - c)
+            shape[a] = int(np.ceil(2 * half / h - 1e-9))
+            lo[a] = c - shape[a] * h / 2
+        if self.symmetry:
+            self.derived["symmetry"] = [{"axis": "xyz"[p["axis"]], "atMM": p["at"]} for p in self.symmetry]
+            log("  mirror symmetry: " + ", ".join(f"{'xyz'[p['axis']]} = {p['at']:.4g} mm" for p in self.symmetry))
         if np.prod(shape) > 12_000_000:
             raise SpecError(f"The grid would have {np.prod(shape):,} cells at {h} mm voxels. "
                             f"Use a coarser resolution or a smaller design space.")
@@ -408,6 +466,8 @@ class Problem:
         self.active = self._connected(fill > 0)
         self.fill[~self.active] = 0
         self.frozen &= self.active
+        for m in (self.symmetry_maps() if self.symmetry else []):   # a symmetric part keeps material on both sides
+            self.frozen |= self.frozen[m] & self.active
 
         n_act = int(self.active.sum())
         dom_vol = self.fill.sum() * h ** 3

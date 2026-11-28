@@ -705,7 +705,8 @@ def run(spec_path, out_dir=None, log=print, db_path=None):
                    p_final=float(opt.get("penalty", 3.0)), move=float(opt.get("move", 0.2)),
                    combine=prob.combine, log=log, beta_max=float(opt.get("sharpness", 4.0)),
                    D=prob.D, mfilter=mill() if mill else None, element=prob.element,
-                   gravity=(prob.gravity_coef(), prob.gravity) if prob.gravity else None)
+                   gravity=(prob.gravity_coef(), prob.gravity) if prob.gravity else None,
+                   symmetry=prob.symmetry_maps() if prob.symmetry else None)
         x = res["x"]
         log("Generating the surface")
         f = output_field(prob, x)

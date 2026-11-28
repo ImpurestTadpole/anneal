@@ -291,6 +291,75 @@ def library_thermal_checks(pg):
           and m.get("tempDerating") == [[20, 1, 1], [150, 0.9, 0.8]], json.dumps(m))
 
 
+def place_checks(pg, pid):
+    """Placement (turn, mirror, plate), per-item mirror copy and move, mirror all, symmetry, undo/redo."""
+    open_in_page(pg, pid, step=0)
+    p0 = get_project(pid)
+    n0 = len(p0["spec"]["anchors"])
+    b0 = p0["bounds"]
+    check("model step shows the placement tools", pg.locator("[data-turn]").count() == 3 and pg.locator("[data-mirmodel]").count() == 3)
+    pg.click('[data-turn="z"]')
+    p1 = wait_project(pid, lambda p: p["spec"].get("modelTransform"))
+    e0 = [b0[1][k] - b0[0][k] for k in range(3)]
+    e1 = [p1["bounds"][1][k] - p1["bounds"][0][k] for k in range(3)]
+    check("turn 90° about Z swaps the x and y size", abs(e1[0] - e0[1]) < 1e-6 and abs(e1[1] - e0[0]) < 1e-6, f"{e0} -> {e1}")
+    check("the anchors turn with the model", len(p1["spec"]["anchors"]) == n0 and p1["spec"]["anchors"] != p0["spec"]["anchors"])
+    pg.wait_for_timeout(500)
+    pg.click("[data-plate]")
+    p2 = wait_project(pid, lambda p: abs(p["bounds"][0][2]) < 1e-6)
+    check("put on the plate gives min z = 0", abs(p2["bounds"][0][2]) < 1e-6, str(p2["bounds"][0][2]))
+    pg.wait_for_timeout(500)
+    for _ in range(4):                                 # back to the start (put on the plate may change nothing)
+        if pg.locator("#undoBtn").is_disabled():
+            break
+        pg.click("#undoBtn"); pg.wait_for_timeout(800)
+    p3 = wait_project(pid, lambda p: not p["spec"].get("modelTransform"))
+    check("undo twice returns the model as imported", not p3["spec"].get("modelTransform")
+          and all(abs(p3["bounds"][i][k] - b0[i][k]) < 1e-6 for i in range(2) for k in range(3)), str(p3["bounds"]))
+    check("undo also returns the anchors", p3["spec"]["anchors"] == p0["spec"]["anchors"])
+    pg.wait_for_timeout(500)
+    pg.click("#redoBtn")
+    p4 = wait_project(pid, lambda p: p["spec"].get("modelTransform"))
+    check("redo turns it again", bool(p4["spec"].get("modelTransform")))
+    pg.wait_for_timeout(500)
+    pg.click("#undoBtn")
+    wait_project(pid, lambda p: not p["spec"].get("modelTransform"))
+    # design symmetry
+    open_in_page(pg, pid, step=0)
+    pg.locator('[data-sym="y"]').check()
+    sy = wait_project(pid, lambda p: p["spec"].get("symmetry"))["spec"].get("symmetry")
+    check("symmetry Y saved with the plane at the model centre", sy and sy["planes"][0]["axis"] == "y"
+          and abs(sy["planes"][0]["at"] - (b0[0][1] + b0[1][1]) / 2) < 1e-3, json.dumps(sy))
+    pg.locator('[data-sym="y"]').uncheck()
+    wait_project(pid, lambda p: not p["spec"].get("symmetry"))
+    # per-item mirror copy and move, then mirror all
+    open_in_page(pg, pid, step=1)
+    pg.locator("details.mover").first.locator("summary").click()
+    pg.locator('[data-mirror="anchors.0"][data-axis="y"]').click()
+    p5 = wait_project(pid, lambda p: len(p["spec"]["anchors"]) == n0 + 1)
+    a0, a1 = p5["spec"]["anchors"][0], p5["spec"]["anchors"][-1]
+    check("mirror copy adds a mirrored support", len(p5["spec"]["anchors"]) == n0 + 1 and a1["name"].endswith("-mirror")
+          and a1["role"] == a0["role"], a1["name"])
+    pg.wait_for_timeout(500)
+    pg.locator("details.mover").nth(n0).locator("summary").click()
+    pg.fill(f'[data-mv="anchors.{n0}.2"]', "4")
+    pg.click(f'[data-move="anchors.{n0}"]')
+    p6 = wait_project(pid, lambda p: p["spec"]["anchors"][-1] != a1)
+    check("move shifts the copy by 4 mm in z", p6["spec"]["anchors"][-1] != a1, json.dumps(p6["spec"]["anchors"][-1].get("region"))[:120])
+    pg.wait_for_timeout(500)
+    k0 = len(p6["spec"]["anchors"]) + len(p6["gui"].get("keepOut", [])) + len(p6["gui"].get("keep", []))
+    pg.click('[data-mirrorall="x"]')
+    p7 = wait_project(pid, lambda p: len(p["spec"]["anchors"]) == 2 * len(p6["spec"]["anchors"]))
+    k1 = len(p7["spec"]["anchors"]) + len(p7["gui"].get("keepOut", [])) + len(p7["gui"].get("keep", []))
+    check("mirror all doubles the supports, loads and regions", k1 == 2 * k0, f"{k0} -> {k1}")
+    pg.screenshot(path=os.path.join(wd, "gui_mirror.png"), full_page=True)
+    # undo back to the start, so the later checks see the original setup
+    for _ in range(3):
+        pg.click("#undoBtn"); pg.wait_for_timeout(700)
+    p8 = wait_project(pid, lambda p: len(p["spec"]["anchors"]) == n0)
+    check("undo removes the copies", len(p8["spec"]["anchors"]) == n0, str(len(p8["spec"]["anchors"])))
+
+
 try:
     for _ in range(60):
         try:
@@ -307,7 +376,9 @@ try:
     check("project created from bracket.stl", pid, str(pid))
     errors = []
     with sync_playwright() as p:
-        b = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
+        exe = os.environ.get("ANNEAL_CHROMIUM")    # a browser that does not match the Playwright version
+        b = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"],
+                              **({"executable_path": exe} if exe else {}))
         pg = b.new_page(viewport={"width": 1400, "height": 900})
         pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         pg.on("pageerror", lambda e: errors.append(str(e)))
@@ -389,6 +460,7 @@ try:
               and spec.get("impact") == {"impact": {"anchor": "load-bore", "massKg": 0.5, "dropHeightMM": 1000,
                                                     "direction": [0, 0, -1]}},
               json.dumps({k: spec.get(k) for k in ("physics", "impact", "limits")}))
+        place_checks(pg, pid)
         oid, ospec, ogui = torque_checks(pg, pid, stl)
         thermal_checks(pg, pid, oid, ospec, ogui)
         goal_smoke(pg, pid)

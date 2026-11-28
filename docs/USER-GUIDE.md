@@ -455,6 +455,52 @@ in step 1. In a spec, the design space sets it:
 `marginMM` sets how far material can grow past the model. `bounds` (the bounding box) or `box` can
 replace `hull`.
 
+### Place, move and mirror (0.4.3)
+
+**Place the model** (app, step 1). *Turn 90° about* X, Y or Z, *Mirror across* X, Y or Z (planes go
+through the model centre), *Move by* dx, dy, dz, *Put on the plate* (lowest point at z = 0) and
+*Centre on origin*. Supports, loads, keep-outs and keeps move with the model, so every pick stays on
+its feature. *Reset placement* returns the model as imported. The spec stores the placement as
+`modelTransform`, a 4 × 4 matrix (or a list of steps). The command line applies it too:
+
+```json
+"modelTransform": [{"rotate": {"axis": "z", "deg": 90, "about": [0, 0, 0]}},
+                   {"mirror": {"axis": "x", "at": [0, 0, 0]}},
+                   {"move": [0, 0, 5]}]
+```
+
+A transform can only move, turn or mirror. A scale is refused.
+
+**Move or mirror one item** (app, step 2). Open *Move or mirror* under a support, load or region.
+*Move* shifts it by dx, dy, dz. *Copy and move* adds a moved copy. *Mirror copy across* X, Y or Z adds
+a mirrored copy. A mirrored load keeps its size and turns its direction (a +X force becomes −X across
+the X plane). A torque also changes sense. A copy has no face highlight, because it is no longer on
+the picked faces.
+
+**Mirror all** (app, step 2) adds a mirrored copy of every support, load and region. For a symmetric
+part: pick one side, then mirror it.
+
+**Undo and redo.** *Undo* and *Redo* are at the top of the notebook. Keys: Ctrl+Z, Ctrl+Y or
+Ctrl+Shift+Z. Undo also undoes a placement.
+
+### Symmetry of the design (0.4.3)
+
+`symmetry` makes the optimized design mirror-symmetric:
+
+```json
+"symmetry": {"planes": [{"axis": "y", "at": 30}, "z"]}
+```
+
+- `axis` is x, y or z (the plane normal). `at` is the plane position in mm. Without `at`, the plane
+  goes through the centre of the design space. The shorthand `"symmetry": "xy"` is also accepted.
+- The voxel grid is made symmetric about each plane. The optimizer averages each design change with
+  its mirror image.
+- Material frozen at a support or load is frozen on the mirror side too.
+- Where the design space itself is not symmetric (a voxel has no mirror inside it), that voxel is not
+  paired. The log gives the share of paired voxels.
+- App: step 1, *Symmetry*, tick X, Y or Z. The plane goes through the model centre.
+- Without `symmetry` the results do not change.
+
 ### Goals (percent of the original part)
 
 Use `goals` to set the result as a percent of the original part. Anneal solves the original part

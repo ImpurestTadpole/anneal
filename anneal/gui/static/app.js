@@ -331,11 +331,119 @@ let saveTimer = null;
 function save(now = false) {
   if (!S.project) return;
   sync();
+  pushUndo();
   clearTimeout(saveTimer);
   const go = () => post(`/api/projects/${encodeURIComponent(S.project.id)}/save`, { spec: S.spec, gui: S.gui })
     .catch(e => toast("Not saved: " + e.message));
   if (now) return go();
   saveTimer = setTimeout(go, 500);
+}
+
+// ------------------------------------------------------------------ undo / redo
+// Every save records the spec and GUI state. Ctrl+Z goes back, Ctrl+Y (or Ctrl+Shift+Z) goes forward.
+const UNDO = { stack: [], i: -1, busy: false };
+function snap() { return JSON.stringify({ spec: S.spec, gui: S.gui }); }
+function pushUndo() {
+  if (UNDO.busy) return;
+  const s = snap();
+  if (UNDO.stack[UNDO.i] === s) return;
+  UNDO.stack.splice(UNDO.i + 1);
+  UNDO.stack.push(s);
+  if (UNDO.stack.length > 200) UNDO.stack.shift();
+  UNDO.i = UNDO.stack.length - 1;
+  undoButtons();
+}
+function undoButtons() {
+  const u = $("#undoBtn"), r = $("#redoBtn");
+  if (u) u.disabled = UNDO.i <= 0;
+  if (r) r.disabled = UNDO.i >= UNDO.stack.length - 1;
+}
+async function undo(step) {
+  const j = UNDO.i + step;
+  if (!S.project || j < 0 || j >= UNDO.stack.length) return;
+  const cur = JSON.parse(UNDO.stack[UNDO.i]), tgt = JSON.parse(UNDO.stack[j]);
+  UNDO.i = j; UNDO.busy = true;
+  try {
+    S.spec = tgt.spec; S.gui = tgt.gui;
+    if (JSON.stringify(cur.spec.modelTransform ?? null) !== JSON.stringify(tgt.spec.modelTransform ?? null)) await place(null, { restore: true });
+    else { save(true); render(); }
+    toast(step < 0 ? "Undone" : "Redone", 1200);
+  } finally { UNDO.busy = false; undoButtons(); }
+}
+
+// ------------------------------------------------------------------ move, turn and mirror
+// The server does the geometry (anneal/transform.py), so the GUI, the CLI and the tests agree.
+function modelCentre() { const b = S.project.bounds; return b[0].map((v, i) => +((v + b[1][i]) / 2).toFixed(4)); }
+function planeAt(axis) {
+  const k = "xyz".indexOf(axis);
+  const pl = (S.spec.symmetry?.planes || []).find(p => (p.axis ?? p) === axis && p.at != null);
+  const at = [0, 0, 0]; at[k] = pl ? pl.at : modelCentre()[k];
+  return at;
+}
+async function place(ops, extra = {}) {
+  sync();
+  const pid = encodeURIComponent(S.project.id);
+  let p;
+  try { p = await post(`/api/projects/${pid}/place`, { spec: S.spec, gui: S.gui, ops, ...extra }); }
+  catch (e) { toast(e.message, 6000); return; }
+  for (const k of ["bounds", "faces", "volumeCM3", "voxelMM", "watertight", "hasCheck"]) S.project[k] = p[k];
+  S.spec = p.spec; S.gui = p.gui; S.check = null; S.fields = {};
+  viewer.setModel(await viewer.loadSTL(`/api/projects/${pid}/model.stl?v=${Date.now()}`));
+  viewer.view("fit");
+  pushUndo(); render();
+}
+async function transformItems(items, ops, copy, msg) {
+  sync();
+  let r;
+  try { r = await post("/api/transform", { spec: S.spec, gui: S.gui, items, ops, copy }); }
+  catch (e) { toast(e.message, 6000); return; }
+  S.spec = r.spec; S.gui = r.gui;
+  save(); render();
+  if (msg) toast(msg);
+}
+function itemRef(ref) { const [kind, index] = ref.split("."); return { kind, index: +index }; }
+function moveVec(ref) {
+  return [0, 1, 2].map(k => +(document.querySelector(`[data-mv="${ref}.${k}"]`)?.value || 0));
+}
+function allItems(kinds = ["anchors", "keepOut", "keep"]) {
+  return kinds.flatMap(k => (k === "anchors" ? S.spec.anchors : S.gui[k]).map((_, i) => ({ kind: k, index: i })));
+}
+function moveBox(ref) {
+  const ax = ["x", "y", "z"];
+  return `<details class="log mover"><summary>Move or mirror</summary>
+    <div class="row wide"><span class="quiet">Move by dx, dy, dz (mm)</span><div class="xyz">${[0, 1, 2].map(k => `<input type="number" step="any" value="0" data-mv="${ref}.${k}" aria-label="d${ax[k]}, mm">`).join("")}</div></div>
+    <div class="btns"><button class="btn" data-move="${ref}">Move</button><button class="btn" data-movecopy="${ref}">Copy and move</button></div>
+    <div class="row"><span>Mirror copy across the plane</span><span class="seg">${ax.map(a => `<button data-mirror="${ref}" data-axis="${a}" title="Plane ${a} = ${fmt(planeAt(a)["xyz".indexOf(a)])} mm">${a.toUpperCase()}</button>`).join("")}</span></div>
+  </details>`;
+}
+function placeFields() {
+  const placed = !!S.spec.modelTransform;
+  const ax = ["x", "y", "z"], c = modelCentre(), b = S.project.bounds;
+  return `<fieldset><legend>Place the model</legend>
+    <p class="help">Turn, mirror or move the model. Supports, loads and regions move with it.${placed ? " <b>The model is placed</b> (not as imported)." : ""}</p>
+    <div class="row"><span>Turn 90° about</span><span class="seg">${ax.map(a => `<button data-turn="${a}" title="Turn 90° about the ${a.toUpperCase()} axis through the centre">${a.toUpperCase()}</button>`).join("")}</span></div>
+    <div class="row"><span>Mirror across</span><span class="seg">${ax.map(a => `<button data-mirmodel="${a}" title="Mirror across the plane ${a} = ${fmt(c["xyz".indexOf(a)])} mm (through the centre)">${a.toUpperCase()}</button>`).join("")}</span></div>
+    <div class="row wide"><span class="quiet">Move by dx, dy, dz (mm)</span><div class="xyz">${[0, 1, 2].map(k => `<input type="number" step="any" value="0" data-mv="model.${k}" aria-label="d${ax[k]}, mm">`).join("")}</div></div>
+    <div class="btns"><button class="btn" data-move-model>Move</button>
+      <button class="btn" data-plate title="Move the model so its lowest point is at z = 0">Put on the plate</button>
+      <button class="btn" data-origin title="Centre the model on x = y = 0 and put it on the plate">Centre on origin</button>
+      ${placed ? `<button class="btn" data-unplace title="Back to the model as imported">Reset placement</button>` : ""}</div>
+    <p class="help">Now: x ${fmt(b[0][0])} to ${fmt(b[1][0])}, y ${fmt(b[0][1])} to ${fmt(b[1][1])}, z ${fmt(b[0][2])} to ${fmt(b[1][2])} mm.</p>
+  </fieldset>`;
+}
+function symmetryFields() {
+  const planes = (S.spec.symmetry?.planes || []).map(p => p.axis ?? p);
+  return `<fieldset><legend>Symmetry</legend>
+    <p class="help">A symmetric design is the same on both sides of a plane. The optimizer then keeps it so, and
+      material held at a support or load is held on the mirror side too. Planes go through the model centre.</p>
+    <div class="row"><span>Mirror planes</span><span class="dofs">${["x", "y", "z"].map(a => `<label><input type="checkbox" data-sym="${a}" ${planes.includes(a) ? "checked" : ""}> ${a.toUpperCase()}</label>`).join("")}</span></div>
+  </fieldset>`;
+}
+function setSymmetry(axis, on) {
+  const cur = (S.spec.symmetry?.planes || []).filter(p => (p.axis ?? p) !== axis);
+  if (on) cur.push({ axis, at: modelCentre()["xyz".indexOf(axis)] });
+  cur.sort((a, b) => a.axis.localeCompare(b.axis));
+  if (cur.length) S.spec.symmetry = { planes: cur }; else delete S.spec.symmetry;
 }
 
 // ------------------------------------------------------------------ navigation
@@ -403,6 +511,7 @@ async function openProject(id, info) {
     while (S.gui[k].length < S.spec[k].length) S.gui[k].push({ label: "Typed region", faces: [], custom: true, region: S.spec[k][S.gui[k].length] });
   }
   S.open = S.spec.anchors.length ? (S.runs.length ? 5 : 4) : 1;
+  UNDO.stack = []; UNDO.i = -1;
   go("work");
   if (!viewer) viewer = new Viewer($("#viewport"));
   viewer.setResult(null);
@@ -552,6 +661,8 @@ const BODY = {
         <div class="row wide"><span class="quiet">Minimum corner x, y, z (mm)</span><div class="xyz">${[0, 1, 2].map(i => num(`designSpace.min.${i}`, (ds.min || p.bounds[0])[i], 'step="any"')).join("")}</div></div>
         <div class="row wide"><span class="quiet">Maximum corner x, y, z (mm)</span><div class="xyz">${[0, 1, 2].map(i => num(`designSpace.max.${i}`, (ds.max || p.bounds[1])[i], 'step="any"')).join("")}</div></div>` : ""}
       </fieldset>
+      ${placeFields()}
+      ${symmetryFields()}
       <fieldset><legend>Resolution</legend>
       ${row("Detail", `<select data-bind="resolution" data-kind="res" data-rerender>
         ${[["draft", "Draft (fast, to test a setup)"], ["normal", "Normal"], ["fine", "Fine (slow)"], ["custom", "Custom voxel size"]]
@@ -590,7 +701,12 @@ const BODY = {
         ${cases().length > 1 ? `<div class="row"><span>Viewer shows</span><select id="caseShow">${cases().map(c => `<option ${S.view.case === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>` : ""}
       </fieldset>
       ${rows || `<p class="quiet">No supports or loads yet.</p>`}
-      ${kr("keepOut")}${kr("keep")}`;
+      ${kr("keepOut")}${kr("keep")}
+      ${sp.anchors.length || S.gui.keepOut.length || S.gui.keep.length ? `<fieldset><legend>Mirror all</legend>
+        <p class="help">Add a mirror copy of every support, load and region. Use this for a symmetric part:
+          pick one side, then mirror it. Loads mirror too (a +X force becomes −X across the X plane).</p>
+        <div class="row"><span>Mirror copy across the plane</span><span class="seg">${["x", "y", "z"].map(a => `<button data-mirrorall="${a}" title="Plane ${a} = ${fmt(planeAt(a)["xyz".indexOf(a)])} mm">${a.toUpperCase()}</button>`).join("")}</span></div>
+      </fieldset>` : ""}`;
   },
 
   goal() {
@@ -840,6 +956,7 @@ function anchorRow(a, i) {
     ${torqueRows(a, i, m)}
     <div class="row"><span>Keep material around, mm</span>${num(`anchors.${i}.freezeMM`, a.freezeMM, 'min="0" step="0.5" placeholder="auto"')}</div>
     ${a.hole ? `<div class="row"><span>Room for the bolt head or nut at each end, mm</span>${num(`anchors.${i}.boltAccessMM`, a.boltAccessMM, 'min="0" step="1" placeholder="0"')}</div>` : ""}
+    ${moveBox(`anchors.${i}`)}
     <details class="log"><summary>Region as numbers</summary><textarea data-region="anchors.${i}">${esc(JSON.stringify(a.region, null, 1))}</textarea></details>
   </div>`;
 }
@@ -854,6 +971,7 @@ function extraRow(kind, m, i) {
   return `<div class="anchor ${R.cls}">
     <div class="top"><b style="padding-left:4px">${R.noun}</b><span><button class="icon" data-del-extra="${kind}.${i}" title="Remove">✕</button></span></div>
     <div class="what">${esc(m.label || "Region")}</div>${params}
+    ${moveBox(`${kind}.${i}`)}
     <details class="log"><summary>Region as numbers</summary><textarea data-region="${kind}.${i}">${esc(JSON.stringify(S.spec[kind][i], null, 1))}</textarea></details>
   </div>`;
 }
@@ -994,6 +1112,21 @@ function wire() {
       t.only.push(n); save(); return render();
     }
     if (d.tempDel) { const t = thermalGui(true); t.only = t.only.filter(c => c !== d.tempDel); delete t.cases[d.tempDel]; save(); return render(); }
+    if (d.turn) return place([{ rotate: { axis: d.turn, deg: 90, about: modelCentre() } }]);
+    if (d.mirmodel) return place([{ mirror: { axis: d.mirmodel, at: modelCentre() } }]);
+    if (d.moveModel !== undefined) { const v = moveVec("model"); return v.some(x => x) ? place([{ move: v }]) : toast("Type a distance first."); }
+    if (d.plate !== undefined) return place([{ move: [0, 0, -S.project.bounds[0][2]] }]);
+    if (d.origin !== undefined) { const c = modelCentre(); return place([{ move: [-c[0], -c[1], -S.project.bounds[0][2]] }]); }
+    if (d.unplace !== undefined) return place(null, { reset: true });
+    if (d.move || d.movecopy) {
+      const ref = d.move || d.movecopy, v = moveVec(ref);
+      if (!v.some(x => x)) return toast("Type a distance first.");
+      return transformItems([itemRef(ref)], [{ move: v }], !!d.movecopy, d.movecopy ? "Copied and moved" : "Moved");
+    }
+    if (d.mirror) return transformItems([itemRef(d.mirror)], [{ mirror: { axis: d.axis, at: planeAt(d.axis) } }], true, `Mirror copy across ${d.axis.toUpperCase()}`);
+    if (d.mirrorall) return transformItems(allItems(), [{ mirror: { axis: d.mirrorall, at: planeAt(d.mirrorall) } }], true, `Mirrored ${allItems().length} items across ${d.mirrorall.toUpperCase()}`);
+    if (t.id === "undoBtn") return undo(-1);
+    if (t.id === "redoBtn") return undo(+1);
     if (d.job) return startJob(d.job);
     if (d.stop !== undefined && S.job) { await post(`/api/jobs/${S.job.id}/cancel`, {}); toast("Stopping after this iteration…"); return; }
     if (d.reveal) return post("/api/reveal", { path: d.reveal }).catch(e => toast(e.message));
@@ -1051,6 +1184,7 @@ function wire() {
       const p = effProcess(); const v = [...p.buildVolumeMM]; v[+el.dataset.procVol] = +el.value;
       setProc("buildVolumeMM", v); save(); return;
     }
+    if (el.dataset.sym) { setSymmetry(el.dataset.sym, el.checked); save(); return refreshHeads(); }
     if (el.id === "pickMode") { S.pickMode = el.value; return render(); }
     if (el.id === "patchR") { S.patchR = el.value ? +el.value : null; return; }
     if (el.id === "caseShow" || el.id === "caseSel") { S.view.case = el.value; return render(); }
@@ -1132,7 +1266,15 @@ function wire() {
     if (el.id === "hText") return loadHistory();
     if (el.type === "range" && el.dataset.bind) onInput(el, true);
   });
-  document.addEventListener("keydown", ev => { if (ev.key === "Escape" && S.arm) disarm(); });
+  document.addEventListener("keydown", ev => {
+    if (ev.key === "Escape" && S.arm) disarm();
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName);
+    if ((ev.ctrlKey || ev.metaKey) && !typing && S.page === "work") {
+      const k = ev.key.toLowerCase();
+      if (k === "z" && !ev.shiftKey) { ev.preventDefault(); undo(-1); }
+      else if (k === "y" || (k === "z" && ev.shiftKey)) { ev.preventDefault(); undo(+1); }
+    }
+  });
   // picking: a click that did not drag
   const vp = $("#viewport");
   let down = null;

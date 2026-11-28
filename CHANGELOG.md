@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased (0.4.3 work)
+
+- Place the model: turn 90°, mirror, move, put on the plate, centre on origin, reset (app, step 1).
+  Supports, loads and regions move with the model. Spec key `modelTransform` (4 × 4 matrix or a list
+  of `move` / `rotate` / `mirror` steps). The command line applies it too.
+- Move or mirror one support, load or region; *Copy and move*; *Mirror copy across* X/Y/Z; *Mirror all*
+  (app, step 2). Mirrored loads turn their direction; torques change sense.
+- Design symmetry: `symmetry: {"planes": ["x", {"axis": "y", "at": 30}]}`. The grid is built
+  symmetric, design changes are averaged with their mirror image, frozen material is mirrored.
+  App: step 1, *Symmetry*.
+- Undo and redo in the app (buttons, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z), placement included.
+- New module `anneal/transform.py` (one implementation for the GUI, the CLI and the tests);
+  `tests/test_transform.py`; GUI smoke test block `place_checks`. `tools/gui_smoke.py` takes
+  `ANNEAL_CHROMIUM` for a browser that does not match the installed Playwright.
+- Specs without `modelTransform` and `symmetry` give the same results as before.
+
 ## 0.4.2
 
 - Default surface: sharp edges and exact geometry (`output.edges: "sharp"`, `output.exactFeatures: true`). Set `"edges": "smooth"` and `"exactFeatures": false` for the 0.4.0 surface. `examples/bracket.json` and the golden tests pin the 0.4.0 surface, so they still compare with earlier releases.

@@ -47,10 +47,34 @@ class Filter:
         return self.g.to1d(y)[self.act]
 
 
+class Symmetry:
+    """Mirror symmetry of the design: average a field with its mirror image, plane by plane.
+    maps: for each plane, the mirror element of every grid element. An active element whose mirror is not
+    active stays as it is. Orthogonal mirror averages commute, so the result is the average over the orbit."""
+
+    def __init__(self, maps, active):
+        act = np.flatnonzero(active)
+        loc = -np.ones(active.size, int)
+        loc[act] = np.arange(act.size)
+        self.pairs = []
+        self.paired = []
+        for m in maps:
+            j = loc[m[act]]
+            j = np.where(j >= 0, j, np.arange(act.size))
+            self.pairs.append(j)
+            self.paired.append(float((j != np.arange(act.size)).mean()))
+
+    def __call__(self, v):
+        for j in self.pairs:
+            v = 0.5 * (v + v[j])
+        return v
+
+
 def simp(grid, fill, active, frozen, fixed, loads, weights, E0, nu, vf,
          iters=80, r_mm=None, p_final=3.0, move=0.2, combine="sum", log=print, tol=0.01, x0=None, beta_max=BETA_MAX,
-         probe=None, D=None, mfilter=None, element=None, gravity=None):
-    """gravity: optional (coef, {case: [ax, ay, az]}) for self-weight: coef is the weight in N of one full
+         probe=None, D=None, mfilter=None, element=None, gravity=None, symmetry=None):
+    """symmetry: optional list of mirror maps (Problem.symmetry_maps()); the design stays mirror-symmetric.
+    gravity: optional (coef, {case: [ax, ay, az]}) for self-weight: coef is the weight in N of one full
     voxel at 1 g. The weight then follows the design (load = coef * fill * xPhys * a per voxel), and its
     sensitivity 2 u_e . dF_e/dx is added to the compliance sensitivity."""
     t_start = time.time()
@@ -82,6 +106,12 @@ def simp(grid, fill, active, frozen, fixed, loads, weights, E0, nu, vf,
         cur = (phi[des] * xs[des]).sum()
         if cur > 0:
             x[des] = np.clip(xs[des] * (Vtarget - Vfrozen) / cur, 0.001, 1.0)
+
+    sym = Symmetry(symmetry, active) if symmetry else None
+    if sym is not None:
+        x = sym(x)
+        x[frz] = 1.0
+        log("  symmetry: " + ", ".join(f"{100 * f:.0f} %" for f in sym.paired) + " of the active voxels have a mirror")
 
     beta = [0.0]   # 0 = no projection; set > 0 once the penalty is at full strength
 
@@ -173,6 +203,8 @@ def simp(grid, fill, active, frozen, fixed, loads, weights, E0, nu, vf,
         dc = np.minimum(dc, 0.0)
         dcx = back(dc)
         dvx = back(phi)
+        if sym is not None:
+            dcx, dvx = sym(dcx), sym(dvx)
         if probe is not None:   # verification hook: sensitivities at this design point
             probe(it, x.copy(), cs.copy(), dcx.copy(), dvx.copy(), physical, p)
 
@@ -185,6 +217,8 @@ def simp(grid, fill, active, frozen, fixed, loads, weights, E0, nu, vf,
             ratio = np.sqrt(np.maximum(-dcx, 0) / np.maximum(dvx * lam, 1e-300))
             mv = move if beta[0] <= 1 else move / 2
             xn = np.clip(x * ratio, np.maximum(0.0, x - mv), np.minimum(1.0, x + mv))
+            if sym is not None:
+                xn = sym(xn)
             xn[frz] = 1.0
             vol = (phi * physical(xn)).sum()
             if vol > Vtarget:

@@ -10,7 +10,8 @@ It needs no mesh and no GPU.
 ## What it does
 
 1. You open a model (STL or STEP).
-2. You click where the part is held and where it is loaded.
+2. You click where the part is held and where it is loaded. You can turn, mirror and move the model,
+   mirror supports and loads to the other side, and make the design symmetric.
 3. You set a goal, for example "the lightest part that bends 0.30 mm or less".
 4. Anneal removes the material that does not carry load.
 5. Anneal makes a printable surface and solves the new part again to check it.
